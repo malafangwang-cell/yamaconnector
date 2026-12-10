@@ -49,5 +49,16 @@ s = s.replace(old_arch, "mac_arch = 'arm64'", 1)
 s = s.replace('FLUTTER_XCODE_ONLY_ACTIVE_ARCH=YES', 'FLUTTER_XCODE_ONLY_ACTIVE_ARCH=NO', 1)
 open('build.py', 'w').write(s)
 PY
+  # vcpkg.json installs ffmpeg as a *host* dependency on macOS (host == target natively).
+  # When cross-compiling, ffmpeg must be built for the target triplet instead.
+  python3 - <<'PY'
+s = open('vcpkg.json').read()
+a = '"platform": "((windows | (linux & !arm32) | osx) & static)"'
+b = '"platform": "((android | ios | (linux & arm32)) & static)"'
+assert a in s and b in s, 'vcpkg.json ffmpeg platforms not found'
+s = s.replace(a, '"platform": "((windows | (linux & !arm32)) & static)"', 1)
+s = s.replace(b, '"platform": "((android | ios | osx | (linux & arm32)) & static)"', 1)
+open('vcpkg.json', 'w').write(s)
+PY
   echo "Cross build for $YAMA_CARGO_TARGET enabled"
 fi
