@@ -194,7 +194,11 @@ impl EncoderApi for HwRamEncoder {
     }
 
     fn support_changing_quality(&self) -> bool {
-        ["vaapi"].iter().all(|&x| !self.config.name.contains(x))
+        // FFmpeg's VideoToolbox encoder reads the bitrate only when it opens the
+        // session, so a new bitrate needs a new encoder.
+        ["vaapi", "videotoolbox"]
+            .iter()
+            .all(|&x| !self.config.name.contains(x))
     }
 
     fn latency_free(&self) -> bool {

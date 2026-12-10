@@ -91,6 +91,8 @@ pub struct ConnectionMeta {
     pub control_permissions: Option<ControlPermissions>,
     pub controlled_context: Option<ControlledContext>,
     pub is_kcp: bool,
+    /// The session runs through the relay server rather than a direct socket.
+    pub is_relay: bool,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -421,6 +423,10 @@ async fn create_relay_connection_(
         ..Default::default()
     });
     stream.send(&msg_out).await?;
+    let meta = ConnectionMeta {
+        is_relay: true,
+        ..meta
+    };
     create_tcp_connection(server, stream, peer_addr, secure, meta).await?;
     Ok(())
 }

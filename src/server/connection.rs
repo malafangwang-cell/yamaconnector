@@ -430,6 +430,8 @@ pub struct Connection<'a> {
     show_my_cursor: bool,
     // by peer
     disable_clipboard: bool,
+    // LAN, P2P or relay, from the transport; sets the bitrate cap.
+    video_route: video_service::Route,
     // by peer
     disable_audio: bool,
     // by peer
@@ -589,7 +591,9 @@ impl Connection<'_> {
             control_permissions,
             controlled_context,
             is_kcp,
+            is_relay,
         } = meta;
+        let video_route = video_service::Route::classify(&addr, is_relay);
         // Android is not supported yet, so we always set control_permissions to None.
         #[cfg(target_os = "android")]
         let control_permissions = None;
@@ -672,6 +676,7 @@ impl Connection<'_> {
             disable_keyboard: false,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             show_my_cursor: false,
+            video_route,
             tx_input,
             video_ack_required: false,
             server_audit_conn: "".to_owned(),
@@ -2027,6 +2032,12 @@ impl Connection<'_> {
             self.tx_from_authed.clone(),
             self.lr.clone(),
         ));
+        if auth_conn_type == AuthConnType::Remote || auth_conn_type == AuthConnType::ViewCamera {
+            video_service::VIDEO_QOS
+                .lock()
+                .unwrap()
+                .user_route(self.inner.id(), self.video_route);
+        }
         self.session_last_recv_time = SESSIONS
             .lock()
             .unwrap()
@@ -5117,6 +5128,14 @@ impl Connection<'_> {
                 .unwrap()
                 .user_custom_fps(self.inner.id(), o.custom_fps as _);
         }
+        if let Ok(mode) = o.yama_quality_mode.enum_value() {
+            if mode != YamaQualityMode::YamaQualityNotSet {
+                video_service::VIDEO_QOS
+                    .lock()
+                    .unwrap()
+                    .user_yama_mode(self.inner.id(), mode);
+            }
+        }
         if let Some(q) = o.supported_decoding.clone().take() {
             scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Update(self.inner.id(), q));
         }
@@ -6242,6 +6261,7 @@ impl Connection<'_> {
             && option.image_quality.enum_value() == Ok(ImageQuality::NotSet)
             && option.custom_image_quality == 0
             && option.custom_fps == 0
+            && option.yama_quality_mode.enum_value() == Ok(YamaQualityMode::YamaQualityNotSet)
             && Self::is_bool_option_not_set(option.lock_after_session_end)
             && Self::is_bool_option_not_set(option.show_remote_cursor)
             && Self::is_bool_option_not_set(option.privacy_mode)
@@ -6373,6 +6393,9 @@ impl Connection<'_> {
         if option.custom_fps >= 0 {
             scoped.custom_fps = option.custom_fps;
         }
+        if option.yama_quality_mode.enum_value().is_ok() {
+            scoped.yama_quality_mode = option.yama_quality_mode;
+        }
         scoped.supported_decoding = option.supported_decoding.clone();
         if let Ok(value) = option.disable_audio.enum_value() {
             scoped.disable_audio = value.into();
@@ -6403,6 +6426,7 @@ impl Connection<'_> {
         option.image_quality.enum_value() != Ok(ImageQuality::NotSet)
             || option.custom_image_quality != 0
             || option.custom_fps != 0
+            || option.yama_quality_mode.enum_value() != Ok(YamaQualityMode::YamaQualityNotSet)
             || option.supported_decoding.is_some()
             || !Self::is_bool_option_not_set(option.lock_after_session_end)
             || !Self::is_bool_option_not_set(option.show_remote_cursor)

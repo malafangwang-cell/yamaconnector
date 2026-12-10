@@ -653,6 +653,20 @@ enum ImageQuality {
   Best = 4;
 }
 
+// YamaConnector: how the host picks the bitrate. NotSet keeps RustDesk's own
+// image-quality behaviour, so stock clients are unaffected.
+enum YamaQualityMode {
+  YamaQualityNotSet = 0;
+  // Original on a LAN direct connection, capped on P2P and relay.
+  YamaQualityAuto = 1;
+  // Original on every route the bandwidth allows.
+  YamaQualityOriginal = 2;
+  // Low bitrate on every route.
+  YamaQualitySaver = 3;
+  // Back to RustDesk's image quality; NotSet in an update means no change.
+  YamaQualityOff = 4;
+}
+
 message SupportedDecoding {
   enum PreferCodec {
     Auto = 0;
@@ -700,6 +714,8 @@ message OptionMessage {
   BoolOption disable_camera = 17;
   BoolOption terminal_persistent = 18;
   BoolOption show_my_cursor = 19;
+  // YamaConnector fields start at 100 to stay clear of upstream numbering.
+  YamaQualityMode yama_quality_mode = 100;
 }
 
 message TestDelay {

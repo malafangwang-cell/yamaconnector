@@ -1767,6 +1767,7 @@ class _DisplayMenuState extends State<_DisplayMenu> {
         _screenAdjustor.adjustWindow(context),
         viewStyle(customPercent: _customPercent),
         scrollStyle(state, colorScheme),
+        yamaQualityMode(),
         imageQuality(),
         codec(),
         if (ffi.connType == ConnType.defaultConn)
@@ -1968,6 +1969,26 @@ class _DisplayMenuState extends State<_DisplayMenu> {
             Divider(),
           ]));
     });
+  }
+
+  yamaQualityMode() {
+    return futureBuilder(
+        future: toolbarYamaQualityMode(context, widget.id, widget.ffi),
+        hasData: (data) {
+          final v = data as List<TRadioMenu<String>>;
+          return _SubmenuButton(
+            ffi: widget.ffi,
+            child: Text(translate('yama-quality-mode')),
+            menuChildren: v
+                .map((e) => RdoMenuButton<String>(
+                    value: e.value,
+                    groupValue: e.groupValue,
+                    onChanged: e.onChanged,
+                    child: e.child,
+                    ffi: ffi))
+                .toList(),
+          );
+        });
   }
 
   imageQuality() {

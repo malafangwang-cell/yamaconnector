@@ -834,5 +834,10 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable Unicode input", "啟用 Unicode 輸入"),
         ("unicode-input-tip", "擷取 KeePassXC 自動輸入等工具傳送的 Unicode 文字。需要使用輸入來源 1。"),
         ("Remote terminal access requires an active desktop session", "若要存取遠端終端機，必須有作用中的桌面工作階段"),
+        ("yama-quality-mode", "畫質模式"),
+        ("yama-quality-auto", "自動（區域網路原畫，P2P 和中繼限速）"),
+        ("yama-quality-original", "始終原畫"),
+        ("yama-quality-saver", "省流量"),
+        ("yama-quality-off", "關閉（使用畫質設定）"),
     ].iter().cloned().collect();
 }

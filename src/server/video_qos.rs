@@ -55,7 +55,8 @@ pub const INIT_FPS: u32 = 15;
 const MIN_AUTO_FPS: u32 = 5;
 
 // Bitrate ratio constants for different quality levels
-const BR_MAX: f32 = 40.0; // 2000 * 2 / 100
+// Raised from 40 so the original-quality targets below fit at every resolution.
+const BR_MAX: f32 = 200.0;
 const BR_MIN: f32 = 0.2;
 const BR_MIN_HIGH_RESOLUTION: f32 = 0.1; // For high resolution, BR_MIN is still too high, so we set a lower limit
 const MAX_BR_MULTIPLE: f32 = 1.0;
@@ -65,6 +66,105 @@ const ADJUST_RATIO_INTERVAL: usize = 3; // Adjust quality ratio every 3 seconds
 const DYNAMIC_SCREEN_THRESHOLD: usize = 2; // Allow increase quality ratio if encode more than 2 times in one second
 const DELAY_THRESHOLD_150MS: u32 = 150; // 150ms is the threshold for good network condition
 const RESTORE_GUARD_SAMPLES: u8 = 5; // A restored level that congests this soon is lowered
+
+/*
+YamaConnector routing and quality:
+    The host classifies each viewer's route when it connects: through the relay
+    server, a direct socket to a private (LAN) address, or a direct socket to a
+    public address (P2P). The viewer's quality mode then sets a bitrate target
+    and a cap, in kbps, which are converted to the encoder's ratio for the
+    current resolution. A viewer that sends no mode keeps RustDesk's own image
+    quality, except that the relay cap still applies.
+
+        mode       LAN               P2P                    relay
+        auto       original          original, <= 30 Mbps   4 Mbps
+        original   original          original               4 Mbps
+        saver      4 Mbps            4 Mbps                 4 Mbps
+
+    "original" is about 80 Mbps at 1080p, scaled by pixel count and kept within
+    50-150 Mbps. The relay cap protects the 10 Mbps relay server.
+*/
+
+/// The path a viewer's session takes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Route {
+    Lan,
+    #[default]
+    P2p,
+    Relay,
+}
+
+impl Route {
+    pub fn classify(peer: &std::net::SocketAddr, is_relay: bool) -> Self {
+        if is_relay {
+            return Route::Relay;
+        }
+        if is_lan_ip(&peer.ip()) {
+            Route::Lan
+        } else {
+            Route::P2p
+        }
+    }
+}
+
+fn is_lan_ip(ip: &std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => v4.is_private() || v4.is_link_local() || v4.is_loopback(),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_lan_ip(&IpAddr::V4(v4));
+            }
+            let first = v6.segments()[0];
+            // fc00::/7 unique local, fe80::/10 link local
+            v6.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+pub const YAMA_RELAY_KBPS: u32 = 4_000;
+pub const YAMA_P2P_KBPS: u32 = 30_000;
+pub const YAMA_SAVER_KBPS: u32 = 4_000;
+const YAMA_ORIGINAL_KBPS_1080P: u64 = 80_000;
+const YAMA_ORIGINAL_MIN_KBPS: u32 = 50_000;
+const YAMA_ORIGINAL_MAX_KBPS: u32 = 150_000;
+const YAMA_DEFAULT_FPS: u32 = 60;
+const YAMA_LOW_BANDWIDTH_FPS: u32 = 30;
+
+/// The bitrate that looks the same as the screen: about 80 Mbps at 1080p.
+fn yama_original_kbps(width: u32, height: u32) -> u32 {
+    let pixels = width as u64 * height as u64;
+    let kbps = YAMA_ORIGINAL_KBPS_1080P * pixels / (1920 * 1080);
+    (kbps.min(u32::MAX as u64) as u32).clamp(YAMA_ORIGINAL_MIN_KBPS, YAMA_ORIGINAL_MAX_KBPS)
+}
+
+/// The encoder ratio that produces `kbps` at this resolution, for the negotiated codec.
+fn ratio_for_kbps(width: u32, height: u32, kbps: u32) -> f32 {
+    let base = scrap::codec::base_bitrate(width, height).max(1) as f32;
+    #[cfg(feature = "hwcodec")]
+    {
+        use scrap::CodecFormat;
+        let codec = scrap::codec::Encoder::negotiated_codec();
+        if matches!(codec, CodecFormat::H264 | CodecFormat::H265) {
+            // Hardware encoders add a resolution-dependent factor; it is monotonic,
+            // so search for the ratio rather than invert it.
+            let h264 = codec == CodecFormat::H264;
+            let (mut lo, mut hi) = (0.0f32, BR_MAX);
+            for _ in 0..40 {
+                let mid = (lo + hi) / 2.0;
+                let rate =
+                    scrap::hwcodec::HwRamEncoder::calc_bitrate(width as _, height as _, mid, h264);
+                if rate > kbps {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            return lo;
+        }
+    }
+    kbps as f32 / base
+}
 
 #[derive(Default, Debug, Clone)]
 struct UserDelay {
@@ -266,12 +366,50 @@ struct UserData {
     delay: UserDelay,
     record: bool,
     joined_at: Option<Instant>, // set by on_connection_open; the start-up guard's clock
+    route: Route,
+    yama_mode: YamaQualityMode,
 }
 
 impl UserData {
+    fn yama_active(&self) -> bool {
+        !matches!(
+            self.yama_mode,
+            YamaQualityMode::YamaQualityNotSet | YamaQualityMode::YamaQualityOff
+        )
+    }
+
+    fn low_bandwidth(&self) -> bool {
+        self.route == Route::Relay || self.yama_mode == YamaQualityMode::YamaQualitySaver
+    }
+
+    // (target kbps, cap kbps) for this viewer; a None target keeps the image quality.
+    fn yama_plan(&self, width: u32, height: u32) -> (Option<u32>, Option<u32>) {
+        use YamaQualityMode::*;
+        let original = yama_original_kbps(width, height);
+        match (self.yama_mode, self.route) {
+            (YamaQualityNotSet | YamaQualityOff, Route::Relay) => (None, Some(YAMA_RELAY_KBPS)),
+            (YamaQualityNotSet | YamaQualityOff, _) => (None, None),
+            (YamaQualitySaver, _) => (Some(YAMA_SAVER_KBPS), Some(YAMA_SAVER_KBPS)),
+            (_, Route::Relay) => (Some(YAMA_RELAY_KBPS), Some(YAMA_RELAY_KBPS)),
+            (YamaQualityAuto, Route::P2p) => {
+                (Some(original.min(YAMA_P2P_KBPS)), Some(YAMA_P2P_KBPS))
+            }
+            (YamaQualityAuto, Route::Lan) | (YamaQualityOriginal, _) => (Some(original), None),
+        }
+    }
+
     // The frame rate this viewer asked for, from its custom or auto-adjust limit.
     fn fps_cap(&self) -> u32 {
-        let mut fps = self.custom_fps.unwrap_or(FPS);
+        let mut fps = if self.yama_active() {
+            let fps = self.custom_fps.unwrap_or(YAMA_DEFAULT_FPS);
+            if self.low_bandwidth() {
+                fps.min(YAMA_LOW_BANDWIDTH_FPS)
+            } else {
+                fps
+            }
+        } else {
+            self.custom_fps.unwrap_or(FPS)
+        };
         if let Some(auto_adjust_fps) = self.auto_adjust_fps {
             if fps == 0 || auto_adjust_fps < fps {
                 fps = auto_adjust_fps;
@@ -285,6 +423,7 @@ impl UserData {
 struct DisplayData {
     send_counter: usize, // Number of times encode during period
     support_changing_quality: bool,
+    resolution: Option<(u32, u32)>,
 }
 
 // Main QoS controller structure
@@ -450,7 +589,36 @@ impl VideoQoS {
         if let Some(user) = self.users.get_mut(&id) {
             user.quality = quality;
             // update ratio directly
-            self.ratio = self.latest_quality().ratio();
+            self.ratio = self.target_ratio();
+        }
+    }
+
+    pub fn user_route(&mut self, id: i32, route: Route) {
+        if let Some(user) = self.users.get_mut(&id) {
+            if user.route == route {
+                return;
+            }
+            log::info!("video qos: user {id} route {route:?}");
+            user.route = route;
+            self.ratio = self.target_ratio();
+            self.adjust_fps();
+        }
+    }
+
+    pub fn user_yama_mode(&mut self, id: i32, mode: YamaQualityMode) {
+        let mode = if mode == YamaQualityMode::YamaQualityOff {
+            YamaQualityMode::YamaQualityNotSet
+        } else {
+            mode
+        };
+        if let Some(user) = self.users.get_mut(&id) {
+            if user.yama_mode == mode {
+                return;
+            }
+            log::info!("video qos: user {id} quality mode {mode:?}");
+            user.yama_mode = mode;
+            self.ratio = self.target_ratio();
+            self.adjust_fps();
         }
     }
 
@@ -461,7 +629,7 @@ impl VideoQoS {
     }
 
     pub fn user_network_delay(&mut self, id: i32, delay: u32) {
-        let target_ratio = self.latest_quality().ratio();
+        let target_ratio = self.target_ratio();
         // Fewer frames only save bytes with encoders that size frames for a fixed rate;
         // bitrate-targeted encoders keep the bitrate, so the bitrate has to come down first.
         let bitrate_first = self.can_reduce_bitrate();
@@ -644,6 +812,75 @@ impl VideoQoS {
         self.displays.remove(video_service_name);
     }
 
+    /// Record the capture size; the bitrate targets in kbps depend on it.
+    pub fn set_display_resolution(&mut self, video_service_name: &str, width: u32, height: u32) {
+        let Some(display) = self.displays.get_mut(video_service_name) else {
+            return;
+        };
+        if display.resolution == Some((width, height)) {
+            return;
+        }
+        display.resolution = Some((width, height));
+        if self.yama_relevant() {
+            self.ratio = self.target_ratio();
+        }
+    }
+
+    fn largest_resolution(&self) -> Option<(u32, u32)> {
+        self.displays
+            .values()
+            .filter_map(|d| d.resolution)
+            .max_by_key(|(w, h)| *w as u64 * *h as u64)
+    }
+
+    // Some viewer chose a quality mode, or the relay cap may apply.
+    fn yama_relevant(&self) -> bool {
+        self.users
+            .values()
+            .any(|u| u.yama_active() || u.route == Route::Relay)
+    }
+
+    fn yama_active(&self) -> bool {
+        self.users.values().any(|u| u.yama_active())
+    }
+
+    /// Whether a change of target must restart an encoder that cannot change its
+    /// bitrate in place. A custom slider does not, to avoid restarts while dragging.
+    pub fn restart_on_target_change(&self) -> bool {
+        self.yama_active() || !self.latest_quality().is_custom()
+    }
+
+    /// The ratio the stream aims for: the viewers' quality modes, else the latest
+    /// image quality, then every viewer's cap.
+    fn target_ratio(&self) -> f32 {
+        let classic = self.latest_quality().ratio();
+        if !self.yama_relevant() {
+            return classic;
+        }
+        let Some((width, height)) = self.largest_resolution() else {
+            return classic;
+        };
+        let mut target: Option<u32> = None;
+        let mut cap: Option<u32> = None;
+        for user in self.users.values() {
+            let (t, c) = user.yama_plan(width, height);
+            if let Some(t) = t {
+                target = Some(target.map_or(t, |v| v.min(t)));
+            }
+            if let Some(c) = c {
+                cap = Some(cap.map_or(c, |v| v.min(c)));
+            }
+        }
+        let mut ratio = match target {
+            Some(kbps) => ratio_for_kbps(width, height, kbps),
+            None => classic,
+        };
+        if let Some(cap) = cap {
+            ratio = ratio.min(ratio_for_kbps(width, height, cap));
+        }
+        ratio.clamp(BR_MIN_HIGH_RESOLUTION, BR_MAX)
+    }
+
     pub fn update_display_data(&mut self, video_service_name: &str, send_counter: usize) {
         if let Some(display) = self.displays.get_mut(video_service_name) {
             display.send_counter += send_counter;
@@ -659,7 +896,7 @@ impl VideoQoS {
                 self.adjust_ratio(dynamic_screen);
             }
         } else {
-            self.ratio = self.latest_quality().ratio();
+            self.ratio = self.target_ratio();
         }
     }
 
@@ -751,13 +988,19 @@ impl VideoQoS {
             return;
         }
 
-        let target_ratio = self.latest_quality().ratio();
+        let target_ratio = self.target_ratio();
         let current_ratio = self.ratio;
         let current_bitrate = self.bitrate();
 
         // Calculate ratio for adding 150kbps bandwidth
+        // Original-quality targets are tens of Mbps; 150 kbps steps would take minutes.
+        let step_kbps = if self.yama_active() {
+            150.max(current_bitrate / 10)
+        } else {
+            150
+        };
         let ratio_add_150kbps = if current_bitrate > 0 {
-            Some((current_bitrate + 150) as f32 * current_ratio / current_bitrate as f32)
+            Some((current_bitrate + step_kbps) as f32 * current_ratio / current_bitrate as f32)
         } else {
             None
         };
@@ -904,6 +1147,86 @@ mod tests {
             qos.user_network_delay(1, delay);
             assert_eq!(qos.fps(), FPS);
         }
+    }
+
+    fn yama_qos(route: Route, mode: YamaQualityMode) -> VideoQoS {
+        let mut qos = VideoQoS::default();
+        qos.new_display("d".to_owned());
+        qos.set_display_resolution("d", 1920, 1080);
+        qos.on_connection_open(1);
+        qos.user_route(1, route);
+        qos.user_yama_mode(1, mode);
+        qos
+    }
+
+    fn target_kbps(qos: &VideoQoS) -> f32 {
+        // Linear codecs in tests: kbps = base * ratio.
+        scrap::codec::base_bitrate(1920, 1080) as f32 * qos.target_ratio()
+    }
+
+    #[test]
+    fn route_classification() {
+        let lan: std::net::SocketAddr = "192.168.1.20:1234".parse().unwrap();
+        let wan: std::net::SocketAddr = "8.8.8.8:1234".parse().unwrap();
+        let ula: std::net::SocketAddr = "[fd00::1]:1234".parse().unwrap();
+        assert_eq!(Route::classify(&lan, false), Route::Lan);
+        assert_eq!(Route::classify(&ula, false), Route::Lan);
+        assert_eq!(Route::classify(&wan, false), Route::P2p);
+        assert_eq!(Route::classify(&lan, true), Route::Relay);
+    }
+
+    #[test]
+    fn yama_targets_follow_route_and_mode() {
+        use YamaQualityMode::*;
+        let near = |v: f32, want: u32| (v - want as f32).abs() < want as f32 * 0.01;
+        assert!(near(
+            target_kbps(&yama_qos(Route::Lan, YamaQualityAuto)),
+            80_000
+        ));
+        assert!(near(
+            target_kbps(&yama_qos(Route::P2p, YamaQualityAuto)),
+            YAMA_P2P_KBPS
+        ));
+        assert!(near(
+            target_kbps(&yama_qos(Route::Relay, YamaQualityAuto)),
+            YAMA_RELAY_KBPS
+        ));
+        assert!(near(
+            target_kbps(&yama_qos(Route::P2p, YamaQualityOriginal)),
+            80_000
+        ));
+        assert!(near(
+            target_kbps(&yama_qos(Route::Relay, YamaQualityOriginal)),
+            YAMA_RELAY_KBPS
+        ));
+        assert!(near(
+            target_kbps(&yama_qos(Route::Lan, YamaQualitySaver)),
+            YAMA_SAVER_KBPS
+        ));
+        // Off and stock clients keep the image quality, but the relay is still capped.
+        let off = yama_qos(Route::Lan, YamaQualityOff);
+        assert_eq!(off.target_ratio(), BR_BALANCED);
+        let mut relay = yama_qos(Route::Relay, YamaQualityNotSet);
+        relay.user_image_quality(1, ImageQuality::Best.value());
+        assert!(target_kbps(&relay) <= YAMA_RELAY_KBPS as f32 * 1.01);
+    }
+
+    #[test]
+    fn yama_fps_defaults() {
+        use YamaQualityMode::*;
+        let lan = yama_qos(Route::Lan, YamaQualityAuto);
+        assert_eq!(lan.users[&1].fps_cap(), YAMA_DEFAULT_FPS);
+        let relay = yama_qos(Route::Relay, YamaQualityAuto);
+        assert_eq!(relay.users[&1].fps_cap(), YAMA_LOW_BANDWIDTH_FPS);
+        let off = yama_qos(Route::Lan, YamaQualityOff);
+        assert_eq!(off.users[&1].fps_cap(), FPS);
+    }
+
+    #[test]
+    fn original_scales_with_resolution() {
+        assert_eq!(yama_original_kbps(1920, 1080), 80_000);
+        assert_eq!(yama_original_kbps(1280, 720), YAMA_ORIGINAL_MIN_KBPS);
+        assert_eq!(yama_original_kbps(5120, 2880), YAMA_ORIGINAL_MAX_KBPS);
     }
 
     #[test]
