@@ -77,6 +77,9 @@ use base::{
     message_proto::{option_message::BoolOption, *},
 };
 pub use helper::*;
+
+/// Peer and default-display option holding the quality mode: auto, original, saver or off.
+pub const YAMA_QUALITY_MODE_OPTION: &str = "yama-quality-mode";
 use scrap::{
     codec::Decoder,
     record::{Recorder, RecorderContext},
@@ -3408,6 +3411,7 @@ impl LoginConfigHandler {
                 *self.custom_fps.lock().unwrap() = Some(custom_fps as _);
             }
         }
+        msg.yama_quality_mode = self.yama_quality_mode().into();
         let view_only = self.get_toggle_option("view-only");
         if view_only {
             msg.disable_keyboard = BoolOption::Yes.into();
@@ -3534,6 +3538,33 @@ impl LoginConfigHandler {
     pub fn refresh_display(display: usize) -> Message {
         let mut misc = Misc::new();
         misc.set_refresh_video_display(display as _);
+        let mut msg_out = Message::new();
+        msg_out.set_misc(misc);
+        msg_out
+    }
+
+    /// The YamaConnector quality mode for this peer: the session's own choice,
+    /// else the default from settings, else auto. Off keeps RustDesk's image quality.
+    pub fn yama_quality_mode(&self) -> YamaQualityMode {
+        let mut mode = self.get_option(YAMA_QUALITY_MODE_OPTION);
+        if mode.is_empty() {
+            mode = config::UserDefaultConfig::load().get(YAMA_QUALITY_MODE_OPTION);
+        }
+        match mode.as_str() {
+            "original" => YamaQualityMode::YamaQualityOriginal,
+            "saver" => YamaQualityMode::YamaQualitySaver,
+            "off" => YamaQualityMode::YamaQualityOff,
+            _ => YamaQualityMode::YamaQualityAuto,
+        }
+    }
+
+    /// A [`Message`] telling the host the current quality mode.
+    pub fn yama_quality_mode_message(&self) -> Message {
+        let mut misc = Misc::new();
+        misc.set_option(OptionMessage {
+            yama_quality_mode: self.yama_quality_mode().into(),
+            ..Default::default()
+        });
         let mut msg_out = Message::new();
         msg_out.set_misc(misc);
         msg_out

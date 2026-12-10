@@ -1,0 +1,20 @@
+name: YamaConnector quality branch check
+
+# Builds the macOS app and runs the Rust tests for the yama-quality branch,
+# without publishing a DMG. Remove this file when the branch is merged into yama.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - yama-quality
+
+permissions:
+  contents: read
+
+jobs:
+  check-macos:
+    uses: ./.github/workflows/yama-macos-build.yml
+    secrets: inherit
+    with:
+      upload-artifact: false
+      upload-tag: ""

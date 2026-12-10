@@ -889,6 +889,39 @@ Future<List<TRadioMenu<String>>> toolbarImageQuality(
   ], ownedActionIds: _kToolbarImageQualityActionIds);
 }
 
+/// The session's quality mode, falling back to the default from settings.
+String yamaQualityModeOf(String sessionValue) {
+  var v = sessionValue;
+  if (v.isEmpty) {
+    v = bind.mainGetUserDefaultOption(key: kOptionYamaQualityMode);
+  }
+  return v.isEmpty ? kYamaQualityAuto : v;
+}
+
+Future<List<TRadioMenu<String>>> toolbarYamaQualityMode(
+    BuildContext context, String id, FFI ffi) async {
+  final groupValue = yamaQualityModeOf(await bind.sessionGetPeerOption(
+      sessionId: ffi.sessionId, name: kOptionYamaQualityMode));
+  onChanged(String? value) async {
+    if (value == null) return;
+    await bind.sessionPeerOption(
+        sessionId: ffi.sessionId, name: kOptionYamaQualityMode, value: value);
+  }
+
+  TRadioMenu<String> radio(String label, String value) => TRadioMenu<String>(
+      child: Text(translate(label)),
+      value: value,
+      groupValue: groupValue,
+      onChanged: onChanged);
+
+  return [
+    radio('yama-quality-auto', kYamaQualityAuto),
+    radio('yama-quality-original', kYamaQualityOriginal),
+    radio('yama-quality-saver', kYamaQualitySaver),
+    radio('yama-quality-off', kYamaQualityOff),
+  ];
+}
+
 Future<List<TRadioMenu<String>>> toolbarCodec(
     BuildContext context, String id, FFI ffi) async {
   final sessionId = ffi.sessionId;

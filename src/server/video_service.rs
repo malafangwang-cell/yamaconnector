@@ -18,6 +18,7 @@
 // to-do:
 // https://slhck.info/video/2017/03/01/rate-control.html
 
+pub use super::video_qos::Route;
 use super::{display_service::check_display_changed, service::ServiceTmpl, video_qos::VideoQoS, *};
 #[cfg(target_os = "linux")]
 use crate::common::SimpleCallOnReturn;
@@ -650,6 +651,7 @@ fn run(vs: VideoService) -> ResultType<()> {
         c.set_gdi();
     }
     let mut video_qos = VIDEO_QOS.lock().unwrap();
+    video_qos.set_display_resolution(&sp.name(), c.width as _, c.height as _);
     let mut spf = video_qos.spf();
     let mut quality = video_qos.ratio();
     let record_incoming = config::option2bool(
@@ -1480,7 +1482,7 @@ fn check_qos(
             video_qos.store_bitrate(encoder.bitrate());
         } else {
             // Now only vaapi doesn't support changing quality
-            if !video_qos.in_vbr_state() && !video_qos.latest_quality().is_custom() {
+            if !video_qos.in_vbr_state() && video_qos.restart_on_target_change() {
                 log::info!("switch to change quality");
                 bail!("SWITCH");
             }

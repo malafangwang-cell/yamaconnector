@@ -449,6 +449,13 @@ const kRemoteImageQualityLow = 'low';
 /// [kRemoteImageQualityCustom] Custom image quality.
 const kRemoteImageQualityCustom = 'custom';
 
+// YamaConnector quality mode: picks the bitrate from the network route.
+const kOptionYamaQualityMode = 'yama-quality-mode';
+const kYamaQualityAuto = 'auto';
+const kYamaQualityOriginal = 'original';
+const kYamaQualitySaver = 'saver';
+const kYamaQualityOff = 'off';
+
 const kIgnoreDpi = true;
 
 const Set<PointerDeviceKind> kTouchBasedDeviceKinds = {

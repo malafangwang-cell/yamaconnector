@@ -2036,6 +2036,7 @@ class _DisplayState extends State<_Display> {
     return ListView(controller: scrollController, children: [
       viewStyle(context),
       scrollStyle(context),
+      yamaQualityMode(context),
       imageQuality(context),
       codec(context),
       if (isDesktop) trackpadSpeed(context),
@@ -2111,6 +2112,29 @@ class _DisplayState extends State<_Display> {
                   : onEdgeScrollEdgeThicknessChanged,
             )),
       ],
+    ]);
+  }
+
+  Widget yamaQualityMode(BuildContext context) {
+    onChanged(String value) async {
+      await bind.mainSetUserDefaultOption(
+          key: kOptionYamaQualityMode, value: value);
+      setState(() {});
+    }
+
+    final isOptFixed = isOptionFixed(kOptionYamaQualityMode);
+    final stored = bind.mainGetUserDefaultOption(key: kOptionYamaQualityMode);
+    final groupValue = stored.isEmpty ? kYamaQualityAuto : stored;
+    radio(String label, String value) => _Radio(context,
+        value: value,
+        groupValue: groupValue,
+        label: label,
+        onChanged: isOptFixed ? null : onChanged);
+    return _Card(title: 'yama-quality-mode', children: [
+      radio('yama-quality-auto', kYamaQualityAuto),
+      radio('yama-quality-original', kYamaQualityOriginal),
+      radio('yama-quality-saver', kYamaQualitySaver),
+      radio('yama-quality-off', kYamaQualityOff),
     ]);
   }
 

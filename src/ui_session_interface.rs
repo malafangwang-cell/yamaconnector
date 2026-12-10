@@ -645,7 +645,13 @@ impl<T: InvokeUiSession> Session<T> {
         if k.eq("remote_dir") {
             v = lc.get_all_remote_dir(v);
         }
+        let is_quality_mode = k == crate::client::YAMA_QUALITY_MODE_OPTION;
         lc.set_option(k, v);
+        if is_quality_mode {
+            let msg = lc.yama_quality_mode_message();
+            drop(lc);
+            self.send(Data::Message(msg));
+        }
     }
 
     #[inline]
