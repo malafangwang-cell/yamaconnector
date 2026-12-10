@@ -141,7 +141,7 @@ jobs:
             }
           - {
               target: aarch64-apple-darwin,
-              os: macos-15, # macos-26 arm64 runners were not acquired (capacity)
+              os: macos-14, # macos-26/15 arm64 runners were not acquired (capacity)
               # extra-build-args: "--disable-flutter-texture-render", # disable this for mac, because we see a lot of users reporting flickering both on arm and x64, and we can not confirm if texture rendering has better performance if htere is no vram, https://github.com/rustdesk/rustdesk/issues/6296
               extra-build-args: "--screencapturekit",
               extra-cargo-features: ",screencapturekit",
@@ -410,17 +410,17 @@ jobs:
           # notarize the yamaconnector-${{ env.VERSION }}.dmg
           rcodesign notary-submit --api-key-path ${{ github.workspace }}/rustdesk.json  --staple yamaconnector-${{ env.VERSION }}.dmg
 
-      - name: Rename rustdesk
+      - name: Rename dmg with arch
         if: env.UPLOAD_ARTIFACT == 'true'
         shell: bash
         env:
           VERSION: ${{ env.VERSION }}
           ARCH: ${{ matrix.job.arch }}
         run: |
-          if [ -f "rustdesk-${VERSION}.dmg" ]; then
-              mv "rustdesk-${VERSION}.dmg" "rustdesk-${VERSION}-${ARCH}.dmg"
+          if [ -f "yamaconnector-${VERSION}.dmg" ]; then
+              mv "yamaconnector-${VERSION}.dmg" "yamaconnector-${VERSION}-${ARCH}.dmg"
           fi
-          test -f "rustdesk-${VERSION}-${ARCH}.dmg"
+          test -f "yamaconnector-${VERSION}-${ARCH}.dmg"
 
       - name: Upload signed macOS DMG
         if: env.UPLOAD_ARTIFACT == 'true' && env.PUBLISH_UPDATE_METADATA == 'true' && env.MACOS_P12_BASE64 != null
@@ -437,4 +437,4 @@ jobs:
           prerelease: true
           tag_name: ${{ env.TAG_NAME }}
           files: |
-            rustdesk*-${{ matrix.job.arch }}.dmg
+            yamaconnector*-${{ matrix.job.arch }}.dmg
