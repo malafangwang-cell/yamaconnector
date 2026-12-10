@@ -166,7 +166,7 @@ jobs:
       - name: Apply YamaConnector branding and server config
         shell: bash
         env:
-          YAMA_RENDEZVOUS_SERVER: ${{ vars.YAMA_RENDEZVOUS_SERVER }}
+          YAMA_RENDEZVOUS_SERVER: ${{ vars.YAMA_RENDEZVOUS_SERVER || 'mengos.com' }}
           YAMA_RS_PUB_KEY: ${{ vars.YAMA_RS_PUB_KEY }}
         run: bash ./res/yama/apply-branding.sh
 
