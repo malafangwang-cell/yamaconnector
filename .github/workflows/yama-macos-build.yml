@@ -139,7 +139,16 @@ jobs:
               arch: x86_64,
               vcpkg-triplet: x64-osx,
             }
-          # aarch64 removed: arm64 macOS runners are not available to this account; the x86_64 build runs on Apple Silicon via Rosetta 2
+          - {
+              # arm64 macOS runners are not available to this account, so cross-compile on Intel.
+              target: aarch64-apple-darwin,
+              os: macos-26-intel,
+              extra-build-args: "--screencapturekit",
+              extra-cargo-features: ",screencapturekit",
+              arch: aarch64,
+              vcpkg-triplet: arm64-osx,
+              cross-target: aarch64-apple-darwin,
+            }
     steps:
       - name: Export GitHub Actions cache environment variables
         if: ${{ !inputs.upload-artifact }}
@@ -160,6 +169,7 @@ jobs:
         env:
           YAMA_RENDEZVOUS_SERVER: ${{ vars.YAMA_RENDEZVOUS_SERVER || 'mengos.com' }}
           YAMA_RS_PUB_KEY: ${{ vars.YAMA_RS_PUB_KEY || 'STezdwSpcyfxV53snbhsETtTBjblSbbRZMFzgTDfwaQ=' }}
+          YAMA_CARGO_TARGET: ${{ matrix.job.cross-target }}
         run: bash ./res/yama/apply-branding.sh
 
       - name: Import the codesign cert
@@ -296,6 +306,7 @@ jobs:
 
       - name: Install vcpkg dependencies
         env:
+          VCPKG_DEFAULT_TRIPLET: ${{ matrix.job.vcpkg-triplet }}
           VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources || 'clear' }}
         run: |
           if ! $VCPKG_ROOT/vcpkg \

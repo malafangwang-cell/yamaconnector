@@ -31,3 +31,23 @@ sed -i.bak "s|Release/RustDesk.app/Contents/MacOS/|Release/${APP_NAME}.app/Conte
 rm -f build.py.bak
 
 echo "Branding applied: ${APP_NAME} (${BUNDLE_ID}), server=${YAMA_RENDEZVOUS_SERVER:-<upstream default>}"
+
+# 5. Cross-compile on an Intel runner (arm64 macOS runners are not available to this account).
+#    YAMA_CARGO_TARGET=aarch64-apple-darwin builds Rust for arm64, puts the outputs where
+#    Xcode expects them (target/release) and tells Xcode to build arm64 only.
+if [ -n "${YAMA_CARGO_TARGET:-}" ]; then
+python3 - "$YAMA_CARGO_TARGET" <<'PY'
+import sys, re
+t = sys.argv[1]
+s = open('build.py').read()
+old_cargo = "f'MACOSX_DEPLOYMENT_TARGET=10.14 cargo build --locked --features {features} --release')"
+assert old_cargo in s, 'cargo line not found'
+s = s.replace(old_cargo, old_cargo[:-2] + f" --target {t}')\n        system2('mkdir -p target/release && cp -f target/{t}/release/liblibrustdesk.dylib target/{t}/release/service target/release/')", 1)
+old_arch = "mac_arch = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x86_64'"
+assert old_arch in s, 'arch line not found'
+s = s.replace(old_arch, "mac_arch = 'arm64'", 1)
+s = s.replace('FLUTTER_XCODE_ONLY_ACTIVE_ARCH=YES', 'FLUTTER_XCODE_ONLY_ACTIVE_ARCH=NO', 1)
+open('build.py', 'w').write(s)
+PY
+  echo "Cross build for $YAMA_CARGO_TARGET enabled"
+fi
