@@ -167,7 +167,7 @@ jobs:
         shell: bash
         env:
           YAMA_RENDEZVOUS_SERVER: ${{ vars.YAMA_RENDEZVOUS_SERVER || 'mengos.com' }}
-          YAMA_RS_PUB_KEY: ${{ vars.YAMA_RS_PUB_KEY }}
+          YAMA_RS_PUB_KEY: ${{ vars.YAMA_RS_PUB_KEY || 'STezdwSpcyfxV53snbhsETtTBjblSbbRZMFzgTDfwaQ=' }}
         run: bash ./res/yama/apply-branding.sh
 
       - name: Import the codesign cert
