@@ -375,6 +375,27 @@ jobs:
           # Opt-in, and its macOS tests run nowhere else.
           cargo test --locked --release -p clipboard --features unix-file-copy-paste
 
+      - name: Ad-hoc sign app (no Apple ID)
+        # build.py copies the service binary into the bundle after Xcode signed it, which breaks
+        # the bundle signature ("damaged" / app silently fails to launch on newer macOS).
+        # Re-sign everything inside-out with an ad-hoc identity. No hardened runtime, so the
+        # ad-hoc dylibs (no Team ID) still load.
+        if: env.UPLOAD_ARTIFACT == 'true' && env.MACOS_P12_BASE64 == ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP=./flutter/build/macos/Build/Products/Release/YamaConnector.app
+          find "$APP/Contents/Frameworks" -type f -print0 | while IFS= read -r -d '' f; do
+            if file -b "$f" | grep -q 'Mach-O'; then codesign --force --sign - "$f"; fi
+          done
+          find "$APP/Contents/Frameworks" -depth -type d -name '*.framework' -print0 | while IFS= read -r -d '' fw; do
+            codesign --force --sign - "$fw"
+          done
+          codesign --force --sign - "$APP/Contents/MacOS/service"
+          codesign --force --sign - --entitlements ./flutter/macos/Runner/Release.entitlements "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          lipo -archs "$APP/Contents/MacOS/YamaConnector" "$APP/Contents/MacOS/service" "$APP/Contents/Frameworks/liblibrustdesk.dylib" || true
+
       - name: create unsigned dmg
         if: env.UPLOAD_ARTIFACT == 'true'
         run: |
